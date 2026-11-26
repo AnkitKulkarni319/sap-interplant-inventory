@@ -18,3 +18,14 @@ mta_archives/
 
 # @cap-js/cds-typer
 @cds-models
+
+# Local database temporary files
+*.sqlite-*
+
+# Timestamped MTA backup files
+Makefile_*.mta
+
+# Local environment secrets
+.env
+.env.*
+!.env.example

@@ -31,7 +31,7 @@ const credentials = JSON.parse(
 
 
 
-async function sendLowStockAlert(lowStockDetails) {
+async function sendLowStockAlert(lowStockDetails,plantID) {
 
     const client = createAlertClient();
 
@@ -62,6 +62,7 @@ ${count}. ${item.material.description}
         eventType: 'LowStockDetected',
         severity: Severity.WARNING,
         category: Category.ALERT,
+     tags: { plant: String(plantID) },
         resource: {
             resourceName: 'interplant-stock-control',
             resourceType: 'application',

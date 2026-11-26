@@ -27,6 +27,8 @@ entity Plants : cuid, managed {
     plantCode   : String(10) not null;
     plantName   : String(100) not null;
     description : String(255);
+    warehouseAssignments : Association to many WarehouseUserAssignments
+        on warehouseAssignments.plant = $self;
 }
 
 
@@ -161,4 +163,11 @@ entity TransferEvents : cuid, managed {
     expectedDate : Date;
 
     notes : String(255);
+}
+
+@assert.unique.userId: [userId]
+entity WarehouseUserAssignments : cuid, managed {
+    userId   : String(255) not null;
+    plant    : Association to Plants not null;
+    isActive : Boolean default true;
 }

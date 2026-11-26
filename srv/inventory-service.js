@@ -3,6 +3,7 @@ const {
     sendLowStockAlert
 } = require('./lib/alert-notification');
 
+
 module.exports=function(){
 
 const {
@@ -15,6 +16,13 @@ const {
 
 const TransferEvents =
     cds.model.definitions['interplant.TransferEvents'];
+
+
+    this.before('*', (req) => {
+    console.log('Authenticated User ID:', req.user.id);
+    console.log('Authenticated User Email:', req.user.attr.email);
+    console.log('Authenticated User Name:', req.user.attr.user_name);
+});
 
     this.on('getAvailableQuantity',async(req)=>{
         const {materialID,plantID,storageLocationID,storageBinID,batchNumber}=req.data;
@@ -42,22 +50,35 @@ const TransferEvents =
 
 
 
+this.on('getLowStock', async (req) => {
+    const query = SELECT.from(StockBalances);
 
-this.on('getLowStock',async(req)=>{
-    const stock=await SELECT.from(StockBalances);
-    const lowStock=[];
+    if (!req.user.is('JOBSCHEDULER')) {
+        // check this entity name in schema.cds
+       const { WarehouseUserAssignments } = cds.entities('interplant');
 
-    for(const item of stock){
-        const material=await SELECT.one.from(Materials).where({
-            ID:item.material_ID
-        })
-        if(Number(item.unrestrictedQty)<=Number(material.reorderLevel))
-        {
+        const assignments = await SELECT.from(WarehouseUserAssignments)
+            .where({ userId: req.user.id, isActive: true });
+
+        if (!assignments.length) {
+            return req.reject(403, 'No active plant assigned to this user');
+        }
+
+        query.where({ plant_ID: { in: assignments.map(a => a.plant_ID) } });
+    }
+
+    const stock = await query;
+    const lowStock = [];
+
+    for (const item of stock) {
+        const material = await SELECT.one.from(Materials).where({ ID: item.material_ID });
+
+        if (material && Number(item.unrestrictedQty) <= Number(material.reorderLevel)) {
             lowStock.push(item);
         }
     }
     return lowStock;
-})
+});
 
 
   
@@ -885,35 +906,24 @@ this.on('adjustStock', async (req) => {
 
 });
 
-
-
-this.on('notifyLowStock', async (req) => {
-
+this.on('notifyLowStock', async () => {
     const lowStock = await this.send('getLowStock');
-
-    const lowStockDetails = [];
+    const byPlant = {};
 
     for (const item of lowStock) {
-
-        const material = await SELECT.one.from(Materials).where({
-            ID: item.material_ID
-        });
+        const material = await SELECT.one.from(Materials).where({ ID: item.material_ID });
 
         if (material) {
-            lowStockDetails.push({
-                material: material,
-                stockBalance: item
-            });
+            (byPlant[item.plant_ID] ||= []).push({ material, stockBalance: item });
         }
     }
 
-    if (lowStockDetails.length > 0) {
-        await sendLowStockAlert(lowStockDetails);
+    for (const [plantID, details] of Object.entries(byPlant)) {
+        await sendLowStockAlert(details, plantID);
     }
 
     return lowStock.length;
 });
-
 
 
 

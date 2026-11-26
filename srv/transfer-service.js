@@ -8,10 +8,37 @@ module.exports = cds.service.impl(function() {
         Reservations
     } = this.entities;
 const StockMovements = cds.entities('interplant').StockMovements;
-//const DBStockBalances = cds.entities('interplant').StockBalances;
+const DBStockBalances = cds.entities('interplant').StockBalances;
 
+const WarehouseUserAssignments =
+    cds.entities('interplant').WarehouseUserAssignments;
+async function checkWarehouseAssignment(req, plantID) {
 
+    console.log('Authorization User:', req.user.id);
+    console.log('Is WarehouseOperator:', req.user.is('WarehouseOperator'));
+    console.log('Plant being checked:', plantID);
 
+    if (!req.user.is('WarehouseOperator')) {
+        return;
+    }
+
+    const assignment = await SELECT.one
+        .from(WarehouseUserAssignments)
+        .where({
+            userId: req.user.id,
+            plant_ID: plantID,
+            isActive: true
+        });
+
+    console.log('Warehouse Assignment Found:', !!assignment);
+
+    if (!assignment) {
+        return req.reject(
+            403,
+            'You are not authorized to access this warehouse'
+        );
+    }
+}
 
 this.before('CREATE', 'TransferRequests', async (req) => {
 
@@ -182,6 +209,7 @@ this.on('reserve', async (req) => {
     if (!transfer) {
         return req.error(404, 'Transfer request not found');
     }
+    await checkWarehouseAssignment(req, transfer.sourcePlant_ID);
 
     // 2. Lock transfer item
     const item = await tx.run(
@@ -257,7 +285,7 @@ this.on('reserve', async (req) => {
 
     // 6. Find and lock stock across source plant storage locations
     const stockList = await tx.run(
-        SELECT.from(StockBalances)
+        SELECT.from(DBStockBalances)
             .where({
                 material_ID: item.material_ID,
                 plant_ID: transfer.sourcePlant_ID,
@@ -374,7 +402,7 @@ this.on('reserve', async (req) => {
         });
 
         await tx.run(
-            UPDATE(StockBalances)
+            UPDATE(DBStockBalances)
                 .set({
                     reservedQty:
                         Number(stock.reservedQty || 0) +
@@ -440,7 +468,7 @@ this.on('startPicking', async (req) => {
     if (!transfer) {
         return req.reject(404, 'Transfer does not exist');
     }
-
+ await checkWarehouseAssignment(req, transfer.sourcePlant_ID);
     if (transfer.status !== 'APPROVED') {
         return req.reject(400, 'Transfer must be APPROVED before picking');
     }
@@ -542,6 +570,10 @@ this.on('dispatchTransfer', async (req) => {
     if (!transfer) {
         return req.reject(404, 'Transfer does not exist');
     }
+
+
+    // Verify WarehouseOperator's source plant assignment
+    await checkWarehouseAssignment(req, transfer.sourcePlant_ID);
 
     // 2. Check idempotency
     const existingEvent = await tx.run(
@@ -660,7 +692,7 @@ this.on('dispatchTransfer', async (req) => {
         );
 
         const stock = await tx.run(
-            SELECT.one.from(StockBalances)
+            SELECT.one.from(DBStockBalances)
                 .where({
                     material_ID: reservation.material_ID,
                     plant_ID: reservation.plant_ID,
@@ -690,7 +722,7 @@ this.on('dispatchTransfer', async (req) => {
 
         // Update source stock
         await tx.run(
-            UPDATE(StockBalances)
+            UPDATE(DBStockBalances)
                 .set({
                     unrestrictedQty: stockUnrestrictedQty - allocateQty,
                     reservedQty: stockReservedQty - allocateQty
@@ -856,7 +888,7 @@ this.on('dispatchTransfer', async (req) => {
 
 
 this.on('receiveTransfer', async (req) => {
-
+console.log('### RECEIVE TRANSFER HANDLER UPDATED ###');
     const {
         transferID,
         itemID,
@@ -921,6 +953,10 @@ this.on('receiveTransfer', async (req) => {
     if (!transfer) {
         return req.reject(404, 'Transfer request not found');
     }
+
+    console.log('Destination Plant ID:', transfer.destinationPlant_ID);
+        // Verify WarehouseOperator's destination plant assignment
+    await checkWarehouseAssignment(req, transfer.destinationPlant_ID);
 
     // 3. Check idempotency
     const existingEvent = await tx.run(
