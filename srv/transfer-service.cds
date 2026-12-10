@@ -21,14 +21,42 @@ service TransferService {
         },
         {
             grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
+            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
+            where: (
+                exists sourcePlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+                or
+                exists destinationPlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+            )
         },
         {
-            grant: ['CREATE', 'UPDATE', 'DELETE'],
+            grant: 'CREATE',
             to: 'StoreManager'
+        },
+        {
+            grant: 'UPDATE',
+            to: 'StoreManager',
+            where: (
+                exists sourcePlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+            )
         }
     ]
-    entity TransferRequests as projection on db.TransferRequests;
+   // entity TransferRequests as projection on db.TransferRequests;
+
+entity TransferRequests as projection on db.TransferRequests {
+    *,
+    virtual sourcePlantName : String(100),
+    virtual destinationPlantName : String(100),
+    virtual sourceStorageLocationName : String(100),
+    virtual destinationStorageLocationName : String(100)
+};
+
+
 
 
     // Transfer Items
@@ -49,16 +77,42 @@ service TransferService {
         },
         {
             grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
+            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
+            where: (
+                exists transfer.sourcePlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+                or
+                exists transfer.destinationPlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+            )
         },
         {
-            grant: ['CREATE', 'UPDATE', 'DELETE'],
-            to: 'StoreManager'
+            grant: 'CREATE',
+            to: 'StoreManager',
+            where: (
+                exists transfer.sourcePlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+            )
+        },
+        {
+            grant: 'DELETE',
+            to: 'StoreManager',
+            where: (
+                transfer.status = 'DRAFT'
+                and
+                exists transfer.sourcePlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+            )
         }
     ]
     entity TransferItems as projection on db.TransferItems;
 
 
+    
     // Reservations - Required by reserve Action
 
     @readonly
@@ -74,7 +128,12 @@ service TransferService {
         },
         {
             grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
+            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
+            where: (
+                exists plant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+            )
         }
     ]
     entity Reservations as projection on db.Reservations;
@@ -99,7 +158,16 @@ service TransferService {
         },
         {
             grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
+            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
+            where: (
+                exists transfer.sourcePlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+                or
+                exists transfer.destinationPlant.warehouseAssignments[
+                    userId = $user and isActive = true
+                ]
+            )
         }
     ]
     entity TransferEvents as projection on db.TransferEvents;
@@ -193,7 +261,7 @@ service TransferService {
         destinationStorageBinID  : UUID,
         discrepancyReasonID      : UUID,
         performedBy              : String(100),
-        idempotencyKey            : UUID
+        idempotencyKey           : UUID
     ) returns TransferRequests;
 
 

@@ -9,6 +9,8 @@ module.exports = cds.service.impl(function() {
     } = this.entities;
 const StockMovements = cds.entities('interplant').StockMovements;
 const DBStockBalances = cds.entities('interplant').StockBalances;
+const DBPlants = cds.entities('interplant').Plants;
+const DBStorageLocations = cds.entities('interplant').StorageLocations;
 
 const WarehouseUserAssignments =
     cds.entities('interplant').WarehouseUserAssignments;
@@ -40,7 +42,37 @@ async function checkWarehouseAssignment(req, plantID) {
     }
 }
 
+
+async function checkStoreManagerAssignment(req, plantID) {
+
+    if (!plantID) {
+        req.reject(400, 'Source plant is required');
+    }
+
+    const assignment = await SELECT.one
+        .from(WarehouseUserAssignments)
+        .where({
+            userId: req.user.id,
+            plant_ID: plantID,
+            isActive: true
+        });
+        console.log('Checking StoreManager assignment');
+console.log('User:', req.user.id);
+console.log('Plant:', plantID);
+console.log('Assignment found:', !!assignment);
+
+    if (!assignment) {
+        req.reject(
+            403,
+            'You are not authorized to manage transfers for this source plant'
+        );
+    }
+}
 this.before('CREATE', 'TransferRequests', async (req) => {
+    await checkStoreManagerAssignment(
+        req,
+        req.data.sourcePlant_ID
+    );
 
     const year = new Date().getFullYear();
     const prefix = 'TRF-' + year + '-';
@@ -72,62 +104,151 @@ this.before('CREATE', 'TransferRequests', async (req) => {
 });
 
 
-    this.on('submitTransfer', async (req) => {
 
-        const { transferID, performedBy } = req.data;
 
-        // Validate input
-        if (!transferID || !performedBy) {
-            return req.error(400, 'All fields are required');
-        }
+this.before('CREATE', 'TransferItems', async (req) => {
+console.log('CREATE TransferItems handler called');
+    const transferID = req.data.transfer_ID;
 
-        // Find transfer request
-        const transfer = await SELECT.one
-            .from(TransferRequests)
-            .where({ ID: transferID });
+    if (!transferID) {
+        return req.reject(400, 'Transfer ID is required');
+    }
 
-        if (!transfer) {
-            return req.error(404, 'Transfer request not found');
-        }
+    const transfer = await SELECT.one
+        .from(TransferRequests)
+        .where({ ID: transferID });
 
-        // Validate transfer status
-        if (transfer.status !== 'DRAFT') {
-            return req.error(400, 'Only DRAFT transfers can be submitted');
-        }
+    if (!transfer) {
+        return req.reject(404, 'Transfer request not found');
+    }
+    console.log('Authenticated user:', req.user.id);
+console.log('Transfer ID:', transferID);
+console.log('Transfer source plant:', transfer.sourcePlant_ID);
 
-        // Check transfer items
-        const item = await SELECT.one
-            .from(TransferItems)
-            .where({ transfer_ID: transferID });
+    await checkStoreManagerAssignment(
+        req,
+        transfer.sourcePlant_ID
+    );
 
-        if (!item) {
-            return req.error(400, 'Transfer must contain at least one item');
-        }
+});
 
-        // Update transfer status
-        await UPDATE(TransferRequests)
-            .set({
-                status: 'PENDING_APPROVAL'
-            })
-            .where({
-                ID: transferID
-            });
 
-        // Create transfer event
-        await INSERT.into(TransferEvents).entries({
-            transfer_ID: transferID,
-            eventType: 'TRANSFER_SUBMITTED',
-            performedBy: performedBy,
-            notes: 'Transfer submitted for approval'
+this.before('UPDATE', 'TransferRequests', async (req) => {
+
+    const transferID =
+        req.data.ID ||
+        (req.params[0] && req.params[0].ID);
+
+    if (!transferID) {
+        return req.reject(400, 'Transfer ID is required');
+    }
+
+    const transfer = await SELECT.one
+        .from(TransferRequests)
+        .where({ ID: transferID });
+
+    if (!transfer) {
+        return req.reject(404, 'Transfer request not found');
+    }
+
+    // Verify StoreManager's source plant assignment
+    await checkStoreManagerAssignment(
+        req,
+        transfer.sourcePlant_ID
+    );
+
+    // Prevent changing the source plant directly
+    if (
+        req.data.sourcePlant_ID &&
+        req.data.sourcePlant_ID !== transfer.sourcePlant_ID
+    ) {
+        return req.reject(
+            400,
+            'Source plant cannot be changed after transfer creation'
+        );
+    }
+
+    // Workflow status must be changed through actions
+    if (
+        req.data.status &&
+        req.data.status !== transfer.status
+    ) {
+        return req.reject(
+            400,
+            'Transfer status must be changed through workflow actions'
+        );
+    }
+
+});
+
+
+
+this.on('submitTransfer', async (req) => {
+
+    const { transferID, performedBy } = req.data;
+
+    // 1. Validate input
+    if (!transferID || !performedBy) {
+        req.reject(400, 'All fields are required');
+    }
+
+    // 2. Find transfer request
+    const transfer = await SELECT.one
+        .from(TransferRequests)
+        .where({ ID: transferID });
+
+    if (!transfer) {
+        req.reject(404, 'Transfer request not found');
+    }
+
+    // 3. Verify StoreManager's source plant assignment
+    await checkStoreManagerAssignment(
+        req,
+        transfer.sourcePlant_ID
+    );
+
+    // 4. Validate transfer status
+    if (transfer.status !== 'DRAFT') {
+        req.reject(
+            400,
+            'Only DRAFT transfers can be submitted'
+        );
+    }
+
+    // 5. Check whether transfer items exist
+    const items = await SELECT.from(TransferItems)
+        .where({ transfer_ID: transferID });
+
+    if (!items || items.length === 0) {
+        req.reject(
+            400,
+            'Transfer must contain at least one item'
+        );
+    }
+
+    // 6. Update transfer status
+    await UPDATE(TransferRequests)
+        .set({
+            status: 'PENDING_APPROVAL'
+        })
+        .where({
+            ID: transferID
         });
 
-        // Return updated transfer
-        return await SELECT.one
-            .from(TransferRequests)
-            .where({ ID: transferID });
-
+    // 7. Create transfer event
+    await INSERT.into(TransferEvents).entries({
+        transfer_ID: transferID,
+        eventType: 'TRANSFER_SUBMITTED',
+        performedBy: getAuthenticatedEmail(req),
+        notes: 'Transfer submitted for approval'
     });
 
+    // 8. Return updated transfer
+    return await SELECT.one
+        .from(TransferRequests)
+        .where({ ID: transferID });
+
+});
 
 
 this.on('approveTransfer', async (req) => {
@@ -147,6 +268,7 @@ this.on('approveTransfer', async (req) => {
     if (!transfer) {
         return req.error(404, 'Transfer request not found');
     }
+    await checkStoreManagerAssignment(req, transfer.sourcePlant_ID);
 
     // Validate transfer status
     if (transfer.status !== 'PENDING_APPROVAL') {
@@ -166,7 +288,7 @@ this.on('approveTransfer', async (req) => {
     await INSERT.into(TransferEvents).entries({
         transfer_ID: transferID,
         eventType: 'TRANSFER_APPROVED',
-        performedBy: performedBy,
+        performedBy: getAuthenticatedEmail(req),
         notes: 'Transfer approved successfully'
     });
 
@@ -237,7 +359,7 @@ this.on('reserve', async (req) => {
             existingEvent.eventType !== 'STOCK_RESERVED' ||
             existingEvent.transfer_ID !== transferID ||
             existingEvent.itemID !== itemID ||
-            existingEvent.performedBy !== performedBy ||
+           existingEvent.performedBy !== getAuthenticatedEmail(req) ||
             Number(existingEvent.quantity) !== Number(item.requestedQty)
         ) {
             return req.error(
@@ -422,7 +544,7 @@ this.on('reserve', async (req) => {
             itemID: itemID,
             quantity: Number(item.requestedQty),
             eventType: 'STOCK_RESERVED',
-            performedBy: performedBy,
+            performedBy: getAuthenticatedEmail(req),
             notes: 'Stock reserved successfully'
         })
     );
@@ -440,8 +562,94 @@ this.on('reserve', async (req) => {
 
 
 
+// Enrich authorized transfer records with plant and location names
+this.after('READ', TransferRequests, async (data) => {
+
+    const transfers = Array.isArray(data)
+        ? data
+        : data ? [data] : [];
+
+    if (transfers.length === 0) {
+        return;
+    }
+
+    const plantIDs = [
+        ...new Set(
+            transfers.flatMap(t => [
+                t.sourcePlant_ID,
+                t.destinationPlant_ID
+            ]).filter(Boolean)
+        )
+    ];
+
+    const locationIDs = [
+        ...new Set(
+            transfers.flatMap(t => [
+                t.sourceStorageLocation_ID,
+                t.destinationStorageLocation_ID
+            ]).filter(Boolean)
+        )
+    ];
+
+    const [plants, locations] = await Promise.all([
+
+        plantIDs.length
+            ? SELECT.from(DBPlants)
+                .columns('ID', 'plantName')
+                .where({ ID: { in: plantIDs } })
+            : [],
+
+        locationIDs.length
+            ? SELECT.from(DBStorageLocations)
+                .columns('ID', 'locationName')
+                .where({ ID: { in: locationIDs } })
+            : []
+    ]);
+
+    const plantMap = new Map(
+        plants.map(p => [p.ID, p.plantName])
+    );
+
+    const locationMap = new Map(
+        locations.map(l => [l.ID, l.locationName])
+    );
+
+    transfers.forEach(t => {
+
+        t.sourcePlantName =
+            plantMap.get(t.sourcePlant_ID) || '';
+
+        t.destinationPlantName =
+            plantMap.get(t.destinationPlant_ID) || '';
+
+        t.sourceStorageLocationName =
+            locationMap.get(t.sourceStorageLocation_ID) || '';
+
+        t.destinationStorageLocationName =
+            locationMap.get(t.destinationStorageLocation_ID) || '';
+
+    });
+
+});
 
 
+function getAuthenticatedEmail(req) {
+    const user = req.user;
+
+    const email =
+        user.attr?.email ||
+        user.attr?.mail ||
+        (user.id && user.id.includes("@") ? user.id : null);
+
+    if (!email) {
+        return req.reject(
+            400,
+            "Email address is not available for the authenticated user"
+        );
+    }
+
+    return email.trim().toLowerCase();
+}
 
 
 
@@ -517,7 +725,7 @@ this.on('startPicking', async (req) => {
         INSERT.into(TransferEvents).entries({
             transfer_ID: transferID,
             eventType: 'PICKING_STARTED',
-            performedBy: performedBy,
+        performedBy: getAuthenticatedEmail(req),
             notes: 'Picking started'
         })
     );
@@ -867,7 +1075,7 @@ this.on('dispatchTransfer', async (req) => {
             itemID: itemID,
             quantity: dispatchQty,
             eventType: 'TRANSFER_DISPATCHED',
-            performedBy: performedBy,
+           performedBy: getAuthenticatedEmail(req),
             expectedDate: expectedDate || null,
             notes: reason
                 ? 'Dispatched quantity: ' + dispatchQty +
@@ -1235,7 +1443,7 @@ console.log('### RECEIVE TRANSFER HANDLER UPDATED ###');
             itemID: itemID,
             quantity: receivingQty,
             eventType: 'TRANSFER_RECEIVED',
-            performedBy: performedBy,
+           performedBy: getAuthenticatedEmail(req),
             reason_ID: damaged > 0 ? discrepancyReasonID : null,
             notes: eventNotes
         })
@@ -1283,7 +1491,7 @@ this.on("rejectTransfer", async (req) => {
     if (!transfer) {
         return req.error(404, "Transfer request not found");
     }
-
+await checkStoreManagerAssignment(req, transfer.sourcePlant_ID);
     // 4. Validate transfer status
     if (transfer.status !== "PENDING_APPROVAL") {
         return req.error(
@@ -1308,7 +1516,7 @@ this.on("rejectTransfer", async (req) => {
         INSERT.into(TransferEvents).entries({
             transfer_ID: transferID,
             eventType: "TRANSFER_REJECTED",
-            performedBy: performedBy.trim(),
+            performedBy: getAuthenticatedEmail(req),
             notes: reason.trim()
         })
     );
@@ -1327,9 +1535,12 @@ console.log('Registering closeTransfer handler');
 
 
 
+
 this.on('closeTransfer', async (req) => {
+
     const { transferID, performedBy } = req.data;
 
+    // 1. Validate input
     if (!transferID) {
         return req.reject(400, 'Transfer ID is required');
     }
@@ -1341,9 +1552,10 @@ this.on('closeTransfer', async (req) => {
     const tx = cds.tx(req);
 
     try {
+
         console.log('closeTransfer handler called');
 
-        // Step 1: Fetch transfer request
+        // 2. Fetch transfer request
         const transfer = await tx.run(
             SELECT.one
                 .from(TransferRequests)
@@ -1354,7 +1566,10 @@ this.on('closeTransfer', async (req) => {
             return req.reject(404, 'Transfer request not found');
         }
 
-        // Step 2: Validate transfer status
+        // 3. Check StoreManager source plant assignment
+        await checkStoreManagerAssignment(req, transfer.sourcePlant_ID);
+
+        // 4. Validate transfer status
         if (transfer.status !== 'RECEIVED') {
             return req.reject(
                 400,
@@ -1362,7 +1577,7 @@ this.on('closeTransfer', async (req) => {
             );
         }
 
-        // Step 3: Update transfer status
+        // 5. Update transfer status
         await tx.run(
             UPDATE(TransferRequests)
                 .set({
@@ -1371,17 +1586,17 @@ this.on('closeTransfer', async (req) => {
                 .where({ ID: transferID })
         );
 
-        // Step 4: Create transfer event
+        // 6. Create transfer event
         await tx.run(
             INSERT.into(TransferEvents).entries({
                 transfer_ID: transferID,
                 eventType: 'TRANSFER_CLOSED',
-                performedBy: performedBy.trim(),
+               performedBy: getAuthenticatedEmail(req),
                 notes: 'Transfer successfully closed'
             })
         );
 
-        // Step 5: Fetch updated transfer
+        // 7. Fetch updated transfer
         const updatedTransfer = await tx.run(
             SELECT.one
                 .from(TransferRequests)
@@ -1392,12 +1607,24 @@ this.on('closeTransfer', async (req) => {
 
         return updatedTransfer;
 
+    
     } catch (error) {
+
+        if (
+            error.code === 403 ||
+            error.code === '403' ||
+            error.status === 403 ||
+            error.statusCode === 403
+        ) {
+            return req.reject(403, error.message);
+        }
+
         console.error('closeTransfer error:', error);
         return req.reject(500, error.message);
     }
+
 });
-  
+
 
 
 

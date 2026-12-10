@@ -18,6 +18,31 @@ const TransferEvents =
     cds.model.definitions['interplant.TransferEvents'];
 
 
+async function checkPlantAssignment(req, plantID) {
+
+    const { WarehouseUserAssignments } = cds.entities('interplant');
+
+    const assignments = await SELECT.from(WarehouseUserAssignments)
+        .where({
+            userId: req.user.id,
+            isActive: true
+        });
+
+    if (!assignments.length) {
+        return req.reject(403, 'No active plant assigned to this user');
+    }
+
+    const hasAccess = assignments.some(
+        assignment => assignment.plant_ID === plantID
+    );
+
+    if (!hasAccess) {
+        return req.reject(403, 'You are not authorized to access this plant');
+    }
+
+    return true;
+}
+
     this.before('*', (req) => {
     console.log('Authenticated User ID:', req.user.id);
     console.log('Authenticated User Email:', req.user.attr.email);
@@ -31,6 +56,10 @@ const TransferEvents =
         {
             return req.error('All Fields are required');
         }
+
+        if (!(await checkPlantAssignment(req, plantID))) {
+    return;
+}
 
         const stock=await SELECT.one.from(StockBalances).where({
             material_ID:materialID,
@@ -140,6 +169,9 @@ this.on('releaseReservation', async (req) => {
     if (!reservation) {
         return req.reject(404, 'Reservation does not exist');
     }
+    if (!(await checkPlantAssignment(req, reservation.plant_ID))) {
+    return;
+}
 
     // 3. Find corresponding transfer item
 
@@ -348,6 +380,10 @@ this.on('reverseMovement', async (req) => {
     if (!originalMovement) {
         return req.reject(404, 'Stock movement not found');
     }
+
+    if (!(await checkPlantAssignment(req, originalMovement.plant_ID))) {
+    return;
+}
 
     // 3. Validate movement type
 
@@ -735,6 +771,19 @@ this.on('adjustStock', async (req) => {
 
     if (existingEvent) {
 
+        const existingStock = await tx.run(
+            SELECT.one.from(StockBalances)
+                .where({ ID: stockBalanceID })
+        );
+
+        if (!existingStock) {
+            return req.reject(404, 'Stock balance not found');
+        }
+
+        if (!(await checkPlantAssignment(req, existingStock.plant_ID))) {
+            return;
+        }
+
         const movementIDPrefix = expectedNotes + ', Movement ID: ';
 
         if (
@@ -773,14 +822,6 @@ this.on('adjustStock', async (req) => {
         }
 
         // Compatibility with the adjustment event created before this fix.
-        const existingStock = await tx.run(
-            SELECT.one.from(StockBalances)
-                .where({ ID: stockBalanceID })
-        );
-
-        if (!existingStock) {
-            return req.reject(404, 'Stock balance not found');
-        }
 
         const existingMovement = await tx.run(
             SELECT.one.from(StockMovements)
@@ -816,6 +857,10 @@ this.on('adjustStock', async (req) => {
 
     if (!stock) {
         return req.reject(404, 'Stock balance not found');
+    }
+
+    if (!(await checkPlantAssignment(req, stock.plant_ID))) {
+        return;
     }
 
     const movementReason = await tx.run(
@@ -889,7 +934,9 @@ this.on('adjustStock', async (req) => {
             notes: eventNotes
         })
     );
-   // throw new Error("TEST_ADJUST_ROLLBACK");
+
+    // throw new Error("TEST_ADJUST_ROLLBACK");
+
     const createdMovement = await tx.run(
         SELECT.one.from(StockMovements)
             .where({ ID: movementID })
@@ -905,6 +952,7 @@ this.on('adjustStock', async (req) => {
     return createdMovement;
 
 });
+
 
 this.on('notifyLowStock', async () => {
     const lowStock = await this.send('getLowStock');

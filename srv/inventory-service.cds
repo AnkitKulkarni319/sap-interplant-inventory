@@ -24,16 +24,12 @@ service InventoryService {
     @restrict: [
         {
             grant: 'READ',
-            to: 'WarehouseOperator',
+            to: ['WarehouseOperator', 'StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
             where: (
                 exists warehouseAssignments[
                     userId = $user and isActive = true
                 ]
             )
-        },
-        {
-            grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
         },
         {
             grant: ['CREATE', 'UPDATE', 'DELETE'],
@@ -48,16 +44,12 @@ service InventoryService {
     @restrict: [
         {
             grant: 'READ',
-            to: 'WarehouseOperator',
+            to: ['WarehouseOperator', 'StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
             where: (
                 exists plant.warehouseAssignments[
                     userId = $user and isActive = true
                 ]
             )
-        },
-        {
-            grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
         },
         {
             grant: ['CREATE', 'UPDATE', 'DELETE'],
@@ -67,21 +59,34 @@ service InventoryService {
     entity StorageLocations as projection on db.StorageLocations;
 
 
+
+
+        // Destination Master Data - Store Manager only
+@cds.redirection.target: false
+@restrict: [
+    { grant: 'READ', to: 'StoreManager' }
+]
+entity DestinationPlants as projection on db.Plants;
+
+@cds.redirection.target: false
+@restrict: [
+    { grant: 'READ', to: 'StoreManager' }
+]
+entity DestinationStorageLocations as projection on db.StorageLocations;
+
+
+
     // Storage Bins
 
     @restrict: [
         {
             grant: 'READ',
-            to: 'WarehouseOperator',
+            to: ['WarehouseOperator', 'StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
             where: (
                 exists storageLocation.plant.warehouseAssignments[
                     userId = $user and isActive = true
                 ]
             )
-        },
-        {
-            grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
         },
         {
             grant: ['CREATE', 'UPDATE', 'DELETE'],
@@ -104,16 +109,12 @@ service InventoryService {
     @restrict: [
         {
             grant: 'READ',
-            to: 'WarehouseOperator',
+            to: ['WarehouseOperator', 'StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
             where: (
                 exists plant.warehouseAssignments[
                     userId = $user and isActive = true
                 ]
             )
-        },
-        {
-            grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
         }
     ]
     entity StockBalances as projection on db.StockBalances;
@@ -123,16 +124,12 @@ service InventoryService {
     @restrict: [
         {
             grant: 'READ',
-            to: 'WarehouseOperator',
+            to: ['WarehouseOperator', 'StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
             where: (
                 exists plant.warehouseAssignments[
                     userId = $user and isActive = true
                 ]
             )
-        },
-        {
-            grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
         }
     ]
     entity StockMovements as projection on db.StockMovements;
@@ -142,16 +139,12 @@ service InventoryService {
     @restrict: [
         {
             grant: 'READ',
-            to: 'WarehouseOperator',
+            to: ['WarehouseOperator', 'StoreManager', 'InventoryController', 'ReadOnlyPlanner'],
             where: (
                 exists plant.warehouseAssignments[
                     userId = $user and isActive = true
                 ]
             )
-        },
-        {
-            grant: 'READ',
-            to: ['StoreManager', 'InventoryController', 'ReadOnlyPlanner']
         }
     ]
     entity Reservations as projection on db.Reservations;
@@ -228,9 +221,9 @@ service InventoryService {
     // Low Stock Notification
 
     @requires: ['InventoryController', 'JOBSCHEDULER']
-@restrict: [
-    { to: ['InventoryController', 'JOBSCHEDULER'] }
-]
-action notifyLowStock() returns Integer;
+    @restrict: [
+        { to: ['InventoryController', 'JOBSCHEDULER'] }
+    ]
+    action notifyLowStock() returns Integer;
 
 }
